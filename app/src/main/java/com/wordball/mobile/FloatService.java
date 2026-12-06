@@ -29,8 +29,10 @@ import android.view.WindowManager;
 import android.widget.Toast;
 
 import java.nio.ByteBuffer;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -71,6 +73,12 @@ public class FloatService extends Service implements BallView.Listener {
 
     private boolean busy;
     private String currentWord = "";
+
+    private boolean frozen;
+    private boolean ocrReady;
+    private SnapshotView snapView;
+    private WindowManager.LayoutParams snapParams;
+    private List<OcrHelper.Box> boxes = new ArrayList<>();
 
     private static FloatService instance;
 
@@ -175,6 +183,7 @@ public class FloatService extends Service implements BallView.Listener {
             projection.registerCallback(new MediaProjection.Callback() {
                 @Override
                 public void onStop() {
+                    exitFrozen();
                     releaseProjection();
                 }
             }, handler);
@@ -284,6 +293,15 @@ public class FloatService extends Service implements BallView.Listener {
             toast("取词已暂停，长按小球可以开启");
             return;
         }
+        if (frozen) {
+            exitFrozen();
+            return;
+        }
+        enterFrozen();
+    }
+
+    /** 点小球：冻结当前屏幕，进入「点哪个词查哪个词」模式 */
+    private void enterFrozen() {
         if (projection == null) {
             toast("还没有屏幕捕获权限，请回到词球点「开启悬浮球」");
             return;
@@ -291,50 +309,119 @@ public class FloatService extends Service implements BallView.Listener {
         if (busy) return;
         busy = true;
 
-        int[] loc = new int[2];
-        ballView.getLocationOnScreen(loc);
-        final int cx = loc[0] + ballView.getWidth() / 2;
-        final int cy = loc[1] + ballView.getHeight() / 2;
-
         hideCard();
-        ballView.setVisibility(View.GONE);
+        if (ballView != null) ballView.setVisibility(View.GONE);
 
         handler.postDelayed(() -> executor.execute(() -> {
-            String word = null;
-            Bitmap full = null;
-            Bitmap crop = null;
+            Bitmap shot = null;
             try {
-                full = captureFull();
-                if (full != null) {
-                    int bw = Math.min(full.getWidth(), dp(240));
-                    int bh = Math.min(full.getHeight(), dp(96));
-                    int left = clamp(cx - bw / 2, 0, full.getWidth() - bw);
-                    int top = clamp(cy - bh / 2, 0, full.getHeight() - bh);
-                    crop = Bitmap.createBitmap(full, left, top, bw, bh);
-                    String raw = ocr.wordAt(crop, cx - left, cy - top);
-                    word = normalize(raw);
-                }
-            } catch (Exception ignored) {
-            } finally {
-                if (crop != null) crop.recycle();
-                if (full != null) full.recycle();
-            }
+                shot = captureFull();
+            } catch (Exception ignored) { }
+            final Bitmap bmp = shot;
 
-            final String result = word;
             handler.post(() -> {
                 busy = false;
                 if (ballView != null) ballView.setVisibility(View.VISIBLE);
-                if (result == null) {
-                    toast("没认出单词，把小球对准英文词再点一下");
+                if (bmp == null) {
+                    toast("截图失败，再点一次小球试试");
                     return;
                 }
-                lookup(result, cx, cy);
+                showFrozen(bmp);
             });
-        }), 180);
+        }), 200);
+    }
+
+    private void showFrozen(Bitmap bmp) {
+        frozen = true;
+        ocrReady = false;
+        boxes = new ArrayList<>();
+
+        snapView = new SnapshotView(this);
+        snapView.setBitmap(bmp);
+        snapView.setListener((x, y) -> onFrozenTap(x, y));
+
+        snapParams = new WindowManager.LayoutParams(
+                WindowManager.LayoutParams.MATCH_PARENT,
+                WindowManager.LayoutParams.MATCH_PARENT,
+                overlayType(),
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                        | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                        | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                PixelFormat.TRANSLUCENT);
+        snapParams.gravity = Gravity.TOP | Gravity.START;
+        snapParams.x = 0;
+        snapParams.y = 0;
+
+        wm.addView(snapView, snapParams);
+        raiseBall();
+
+        executor.execute(() -> {
+            List<OcrHelper.Box> list = ocr.recognizeAll(bmp);
+            handler.post(() -> {
+                if (!frozen) return;
+                boxes = list;
+                ocrReady = true;
+                if (list.isEmpty()) toast("这一屏没识别到文字");
+            });
+        });
+    }
+
+    private void onFrozenTap(float vx, float vy) {
+        if (!frozen) return;
+        if (!ocrReady) {
+            toast("正在识别文字，稍等一下");
+            return;
+        }
+
+        int bw = snapView != null ? snapView.bitmapWidth() : 0;
+        int bh = snapView != null ? snapView.bitmapHeight() : 0;
+        int vw = snapView != null ? snapView.getWidth() : 0;
+        int vh = snapView != null ? snapView.getHeight() : 0;
+
+        int bx = (int) vx;
+        int by = (int) vy;
+        if (bw > 0 && vw > 0) bx = (int) (vx * bw / (float) vw);
+        if (bh > 0 && vh > 0) by = (int) (vy * bh / (float) vh);
+
+        OcrHelper.Box hit = OcrHelper.hitTest(boxes, bx, by);
+        if (hit == null) {
+            toast("这里没有单词");
+            return;
+        }
+
+        String word = normalize(hit.text);
+        if (word == null) {
+            toast("这里不是英文单词");
+            return;
+        }
+        lookup(word, (int) vx, (int) vy);
+    }
+
+    /** 把小球提到最上层，保证冻结时也能点到它 */
+    private void raiseBall() {
+        if (ballView == null || ballParams == null) return;
+        try {
+            if (ballView.getParent() != null) wm.removeView(ballView);
+            wm.addView(ballView, ballParams);
+        } catch (Exception ignored) { }
+    }
+
+    private void exitFrozen() {
+        frozen = false;
+        ocrReady = false;
+        boxes = new ArrayList<>();
+        hideCard();
+        if (snapView != null) {
+            try {
+                if (snapView.getParent() != null) wm.removeView(snapView);
+            } catch (Exception ignored) { }
+            snapView = null;
+        }
     }
 
     @Override
     public void onLongPress() {
+        exitFrozen();
         Intent i = new Intent(this, MainActivity.class);
         i.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         startActivity(i);
@@ -418,6 +505,7 @@ public class FloatService extends Service implements BallView.Listener {
         } else {
             try { wm.updateViewLayout(card, cardParams); } catch (Exception ignored) { }
         }
+        if (frozen) raiseBall();
 
         if (result == null) card.bindLoading(word);
         else card.bind(result);
@@ -522,6 +610,7 @@ public class FloatService extends Service implements BallView.Listener {
     @Override
     public void onDestroy() {
         if (instance == this) instance = null;
+        exitFrozen();
         try {
             if (ballParams != null) prefs.setBallPos(ballParams.x, ballParams.y);
         } catch (Exception ignored) { }

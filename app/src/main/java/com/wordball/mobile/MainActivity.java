@@ -138,10 +138,11 @@ public class MainActivity extends Activity {
         root.addView(space(22));
 
         TextView tip = new TextView(this);
-        tip.setText("首次使用需要授权：\n" +
-                "· 显示在其他应用上层（悬浮窗）\n" +
-                "· 屏幕捕获（只截取球下面那一小块来认字，图片不上传）\n\n" +
-                "长按小球可以回到这个设置页。");
+        tip.setText("用法：\n" +
+                "1. 点「开启悬浮球」，允许悬浮窗和屏幕捕获\n" +
+                "2. 点一下小球 → 屏幕定格 → 点哪个单词就查哪个\n" +
+                "3. 再点一下小球 → 退出查词模式\n\n" +
+                "长按小球回到这个设置页。");
         tip.setTextSize(12);
         tip.setTextColor(0xFF94A3B8);
         tip.setLineSpacing(dp(3), 1f);
