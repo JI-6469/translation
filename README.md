@@ -1,4 +1,4 @@
-# 词球 Android（WordBall Mobile）
+﻿# 词球 Android（WordBall Mobile）
 
 一个可拖动的小球浮在任何 App 之上，**点一下球**，自动截屏，点击单词即弹出中文释义卡片并朗读。
 
@@ -8,9 +8,9 @@
 
 **APK 下载地址：**
 
-<https://github.com/JI-6469/translation/releases/download/v1.0.1/WordBall-1.0.1.apk>
+<https://github.com/JI-6469/translation/releases/download/v1.0.2/WordBall-1.0.2.apk>
 
-或者在仓库的 **Releases** 页面下载 `WordBall-1.0.1.apk`（约 45 MB，内置离线 OCR 模型，装完不用再联网下模型）。
+或者在仓库的 **Releases** 页面下载 `WordBall-1.0.2.apk`（约 45 MB，内置离线 OCR 模型，装完不用再联网下模型）。
 
 安装：手机上点开 APK → 允许「安装未知来源应用」→ 安装。
 
