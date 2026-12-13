@@ -30,10 +30,7 @@ import android.widget.Toast;
 
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
-import java.util.Collections;
-import java.util.HashSet;
 import java.util.List;
-import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -73,6 +70,8 @@ public class FloatService extends Service implements BallView.Listener {
 
     private boolean busy;
     private String currentWord = "";
+    private DictService.Result lastResult;
+    private VocabStore vocabStore;
 
     private boolean frozen;
     private boolean ocrReady;
@@ -110,6 +109,7 @@ public class FloatService extends Service implements BallView.Listener {
         ocr = new OcrHelper();
         dict = new DictService();
         tts = new TtsHelper(this);
+        vocabStore = VocabStore.get(this);
 
         DisplayMetrics dm = getResources().getDisplayMetrics();
         screenW = dm.widthPixels;
@@ -449,6 +449,7 @@ public class FloatService extends Service implements BallView.Listener {
             DictService.Result r = dict.lookup(word);
             handler.post(() -> {
                 if (!word.equals(currentWord)) return;
+                lastResult = r;
                 showCard(word, r, cx, cy);
                 if (prefs.autoSpeak() && r.ok()) tts.speak(word);
             });
@@ -532,24 +533,21 @@ public class FloatService extends Service implements BallView.Listener {
 
     // ---------------- 生词本 ----------------
 
-    private Set<String> vocab() {
-        return new HashSet<>(getSharedPreferences("wordball", MODE_PRIVATE)
-                .getStringSet("vocab", Collections.emptySet()));
-    }
-
     private boolean isBookmarked(String word) {
-        return vocab().contains(word.toLowerCase());
+        return vocabStore.contains(word);
     }
 
     private void toggleBookmark(String word) {
-        Set<String> set = vocab();
-        String key = word.toLowerCase();
-        if (set.contains(key)) set.remove(key);
-        else set.add(key);
-        getSharedPreferences("wordball", MODE_PRIVATE).edit()
-                .putStringSet("vocab", set).apply();
-        if (card != null) card.setBookmarked(set.contains(key));
-        toast(set.contains(key) ? "已加入生词本" : "已从生词本移除");
+        String meaning = "";
+        if (lastResult != null && lastResult.ok()) {
+            if (lastResult.phonetic != null && lastResult.phonetic.length() > 0) {
+                meaning = "/" + lastResult.phonetic + "/ ";
+            }
+            meaning += lastResult.defs.get(0);
+        }
+        boolean added = vocabStore.toggle(word, meaning);
+        if (card != null) card.setBookmarked(added);
+        toast(added ? "已加入生词本" : "已从生词本移除");
     }
 
     // ---------------- 工具 ----------------

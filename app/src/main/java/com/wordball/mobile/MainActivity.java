@@ -2,6 +2,9 @@ package com.wordball.mobile;
 
 import android.Manifest;
 import android.app.Activity;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
@@ -22,7 +25,10 @@ import android.widget.Toast;
 
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.util.Set;
+import java.nio.charset.StandardCharsets;
+import java.text.SimpleDateFormat;
+import java.util.Date;
+import java.util.Locale;
 
 /** 设置页：开权限、启动/停止悬浮球、换图片、生词本 */
 public class MainActivity extends Activity {
@@ -30,10 +36,13 @@ public class MainActivity extends Activity {
     private static final int REQ_CAPTURE = 1001;
     private static final int REQ_IMAGE = 1002;
     private static final int REQ_NOTIFICATION = 1003;
+    private static final int REQ_EXPORT = 1004;
 
     private Prefs prefs;
     private TextView statusView;
     private Switch speakSwitch;
+    private String pendingExportCsv;
+    private String pendingExportName;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -135,6 +144,12 @@ public class MainActivity extends Activity {
         vocab.setOnClickListener(v -> showVocab());
         root.addView(vocab);
 
+        root.addView(space(10));
+
+        Button export = secondaryButton("导出生词本");
+        export.setOnClickListener(v -> showExportDialog());
+        root.addView(export);
+
         root.addView(space(22));
 
         TextView tip = new TextView(this);
@@ -213,6 +228,13 @@ public class MainActivity extends Activity {
 
         if (requestCode == REQ_IMAGE && resultCode == RESULT_OK && data != null) {
             saveImage(data.getData());
+            return;
+        }
+
+        if (requestCode == REQ_EXPORT) {
+            if (resultCode == RESULT_OK && data != null && data.getData() != null && pendingExportCsv != null) {
+                writeExport(data.getData());
+            }
         }
     }
 
@@ -241,19 +263,105 @@ public class MainActivity extends Activity {
     }
 
     private void showVocab() {
-        Set<String> words = getSharedPreferences("wordball", MODE_PRIVATE)
-                .getStringSet("vocab", java.util.Collections.emptySet());
-        if (words.isEmpty()) {
+        VocabStore store = VocabStore.get(this);
+        if (store.size() == 0) {
             toast("生词本还是空的");
             return;
         }
+
         StringBuilder sb = new StringBuilder();
-        for (String w : words) sb.append("· ").append(w).append('\n');
+        for (VocabStore.Entry e : store.all()) {
+            sb.append("· ").append(e.word);
+            if (e.meaning != null && e.meaning.length() > 0) {
+                String m = e.meaning;
+                if (m.length() > 46) m = m.substring(0, 46) + "…";
+                sb.append("\n    ").append(m);
+            }
+            sb.append('\n');
+        }
+
         new android.app.AlertDialog.Builder(this)
-                .setTitle("生词本（" + words.size() + "）")
+                .setTitle("生词本（" + store.size() + "）")
                 .setMessage(sb.toString().trim())
-                .setPositiveButton("好", null)
+                .setPositiveButton("导出", (d, w) -> showExportDialog())
+                .setNeutralButton("清空", (d, w) -> confirmClear())
+                .setNegativeButton("关闭", null)
                 .show();
+    }
+
+    // ---------------- 导出生词本 ----------------
+
+    private void showExportDialog() {
+        VocabStore store = VocabStore.get(this);
+        if (store.size() == 0) {
+            toast("生词本还是空的");
+            return;
+        }
+        String[] items = {"保存为 CSV 文件", "分享文本", "复制到剪贴板"};
+        new android.app.AlertDialog.Builder(this)
+                .setTitle("导出生词（共 " + store.size() + " 个）")
+                .setItems(items, (d, which) -> {
+                    if (which == 0) exportToFile();
+                    else if (which == 1) shareText();
+                    else copyToClipboard();
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void exportToFile() {
+        pendingExportCsv = VocabStore.get(this).toCsv();
+        String stamp = new SimpleDateFormat("yyyyMMdd-HHmm", Locale.CHINA).format(new Date());
+        pendingExportName = "词球生词本-" + stamp + ".csv";
+
+        Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+        i.addCategory(Intent.CATEGORY_OPENABLE);
+        i.setType("text/csv");
+        i.putExtra(Intent.EXTRA_TITLE, pendingExportName);
+        startActivityForResult(i, REQ_EXPORT);
+    }
+
+    private void shareText() {
+        String text = VocabStore.get(this).toText();
+        Intent share = new Intent(Intent.ACTION_SEND);
+        share.setType("text/plain");
+        share.putExtra(Intent.EXTRA_SUBJECT, "词球生词本");
+        share.putExtra(Intent.EXTRA_TEXT, text);
+        startActivity(Intent.createChooser(share, "分享生词本"));
+    }
+
+    private void copyToClipboard() {
+        VocabStore store = VocabStore.get(this);
+        ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+        if (cm != null) {
+            cm.setPrimaryClip(ClipData.newPlainText("词球生词本", store.toText()));
+        }
+        toast("已复制 " + store.size() + " 个单词");
+    }
+
+    private void confirmClear() {
+        int count = VocabStore.get(this).size();
+        new android.app.AlertDialog.Builder(this)
+                .setTitle("清空生词本？")
+                .setMessage("会删除全部 " + count + " 个生词，无法恢复。")
+                .setNegativeButton("取消", null)
+                .setPositiveButton("清空", (d, w) -> {
+                    VocabStore.get(this).clear();
+                    toast("已清空");
+                })
+                .show();
+    }
+
+    private void writeExport(Uri uri) {
+        try (OutputStream out = getContentResolver().openOutputStream(uri)) {
+            if (out == null) throw new Exception("无法写入这个位置");
+            out.write(new byte[]{(byte) 0xEF, (byte) 0xBB, (byte) 0xBF});
+            out.write(pendingExportCsv.getBytes(StandardCharsets.UTF_8));
+            out.flush();
+            toast("已导出：" + pendingExportName);
+        } catch (Exception e) {
+            toast("导出失败：" + e.getMessage());
+        }
     }
 
     // ---------------- 界面工具 ----------------
